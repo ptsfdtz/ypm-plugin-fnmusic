@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./icon.png" width="92" height="92" alt="飞牛音乐">
+  <img src="https://raw.githubusercontent.com/ptsfdtz/ypm-plugin-fnmusic/2a665cc67d4e4e9a480f86c34a3b5e714b571a26/icon.png" width="92" height="92" alt="飞牛音乐">
 </p>
 <h1 align="center">YesPlayMusic 飞牛音乐插件</h1>
 <p align="center">
