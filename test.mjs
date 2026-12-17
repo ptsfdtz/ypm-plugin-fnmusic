@@ -71,8 +71,31 @@ test("局域网 HTTP 仅接受私有 IPv4",async()=>{
     await assert.rejects(async()=>plugin.testConnection({settings:{server:"http://"+ip}}));
 });
 
-test("显示名称固定为 fn，不暴露服务器地址",()=>{
+test("显示名称固定为飞牛音乐，不暴露服务器地址",()=>{
   storage.set("session",{base,id:"example"});
-  assert.equal(plugin.account().name,"fn");
+  assert.equal(plugin.account().name,"飞牛音乐");
   plugin.signOut();
+});
+test("首页推荐、风格分类与 FM 使用当前曲库，推荐歌单只读",async t=>{
+  const tracks=Array.from({length:40},(_,i)=>({...song,guid:String(i),
+    genres:i<30?[{name:i%2?"POP":"Pop"}]:[],album:{guid:"a"+i,name:"A"}}));
+  storage.set("session",{base,id:"local-test",cookie:"music-token=demo"});
+  t.after(()=>plugin.signOut());
+  t.mock.method(globalThis,"fetch",async url=>{
+    const list=url.includes("playlist/list")?[]:tracks;
+    return Response.json({code:0,data:{list,total:list.length}});
+  });
+  const {sections}=await plugin.home();
+  const [daily,fm]=sections[0].modes;
+  assert.equal(new Set(daily.tracks.map(x=>x.id)).size,24);
+  const view=await plugin.browse();
+  assert.equal(view.tabs.filter(x=>x.title==="流行").length,1);
+  assert.equal(view.sections.at(-1).albums.length,40);
+  assert.equal((await plugin.browse({page:"pop"})).sections[0].albums.length,30);
+  const mix=await plugin.playlist(view.sections[0].playlists[0]);
+  assert.equal(mix.tracks.length,30);
+  await assert.rejects(plugin.deletePlaylist(mix),/只读/);
+  const first=await plugin.station({id:fm.station});
+  const second=await plugin.station({id:fm.station});
+  assert.equal(new Set([...first.tracks,...second.tracks].map(x=>x.id)).size,16);
 });

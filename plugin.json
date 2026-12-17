@@ -1,8 +1,8 @@
 {
   "id": "local.fnmusic",
-  "name": "fn",
-  "version": "0.2.1",
-  "description": "直连飞牛音乐，浏览专辑封面、同步歌词、收藏曲目和管理歌单。",
+  "name": "飞牛音乐",
+  "version": "0.3.1",
+  "description": "直连飞牛音乐，探索每日推荐、私人 FM 和风格歌单。",
   "author": "ptsfdtz",
   "minAppVersion": "3.1.1",
   "main": "index.js",

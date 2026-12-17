@@ -59,7 +59,7 @@ export function testConnection({settings}) {
 export function account() {
   if (!host.setting("server")) return null;
   const s = current(server());
-  return s ? {id:s.id, name:"fn"} : null;
+  return s ? {id:s.id, name:"飞牛音乐"} : null;
 }
 export async function signIn() {
   const s = current(server());
@@ -74,11 +74,11 @@ export function signOut() {
 
 const entity = x => ({id:String(x.guid), name:x.name || x.title || "未命名"});
 const artists = x => (x.artists || []).map(entity);
-const collection = x => ({...entity(x), trackCount:x.trackCount, artists:artists(x)});
+const collection = x => ({...entity(x), trackCount:x.trackCount, released:dateOf(x.releaseDate), artists:artists(x)});
 function track(item) {
   const x = item.track || item;
   if (!x.guid) throw Error("曲目缺少 guid，请核对飞牛音乐版本");
-  return {...entity(x), artists:artists(x), album:x.album ? collection(x.album) : undefined,
+  return {...entity(x), added:dateOf(x.createdAt), artists:artists(x), album:x.album ? collection(x.album) : undefined,
     duration:Math.round(x.duration || x.audioSpec?.duration || 0), unavailable:!!x.isAdminDeleted};
 }
 const convert = {tracks:track, artists:entity, albums:collection, playlists:collection};
@@ -120,7 +120,7 @@ async function detail(kind,id) {
   return {...info,tracks};
 }
 export function album({id}) { return detail("album",id); }
-export function playlist({id}) { return detail("playlist",id); }
+export function playlist({id}) { return id.startsWith("mix-") ? mix(id) : detail("playlist",id); }
 export async function artist({id}) {
   const data = await detail("artist",id);
   return {artist:{id:data.id,name:data.name,imageUrl:data.imageUrl}, tracks:data.tracks, albums:[], related:[]};
@@ -184,6 +184,7 @@ export async function lyrics({id}){
 async function write(path,data){
   const s=current(server());
   if(!s) throw loginError();
+  if(String(data.guid).startsWith("mix-")) throw Error("推荐歌单为只读，请另建歌单");
   const body=JSON.stringify(data);
   const {url,headers}=request(s.base,path,{},s.cookie,body);
   const r=await fetch(url,{method:"POST",body,headers:{...headers,"Content-Type":"application/json"},
@@ -238,30 +239,181 @@ export async function isLiked({ids}){
   }
   return ids.map(id=>favoriteCache.set.has(id));
 }
-const shelves = {playlists:"我的歌单", albums:"专辑", artists:"艺人", tracks:"最近入库"};
+
+function dateOf(value){
+  if(!value) return;
+  const d=new Date(typeof value==="number" && value<1e11 ? value*1000 : value);
+  return Number.isFinite(+d) ? d.toISOString() : undefined;
+}
+const genres=[
+  ["mandarin","华语",/华语|国语|國語|mandopop|臺灣|台湾|香港|广东歌|cantopop|粤语/i],
+  ["pop","流行",/pop|流行/i],["rock","摇滚",/rock|摇滚|搖滾|metal|gothic/i],
+  ["folk","民谣",/folk|民谣|民謠|唱作歌手/i],["edm","电子",/electro|edm|house|techno|舞曲|电子|dance/i],
+  ["rap","说唱",/hip[\s-]?hop|rap\b|说唱/i],["rnb","R&B",/r\s*&\s*b|soul|funk|灵魂乐|放克/i],
+  ["ost","原声",/soundtrack|原声|原聲|bandes originales|\bost\b/i],
+  ["light","轻音乐",/instrumental|absolute music|new age|轻音乐|纯音乐|ambient/i],
+  ["classical","古典",/classical|古典/i],["jazz","爵士",/jazz|爵士/i],
+  ["jp","日语",/j-?pop|japanese|日语|日文/i],["kr","韩语",/k-?pop|korean|韩语/i]
+];
+const shelves={playlists:"我的歌单",albums:"专辑",artists:"艺人",tracks:"最近入库",hearts:"我喜欢"};
+let snapshot,loading;
+function slim(x){
+  const {guid,title,coverId,duration,createdAt,isFavorite}=x;
+  const artist=a=>({guid:a.guid,name:a.name});
+  const album=x.album && {...artist(x.album),coverId:x.album.coverId};
+  const labels=(x.genres||[]).map(g=>g.name||g).join(" ");
+  return {guid,title,coverId,duration,createdAt,isFavorite,album,artists:(x.artists||[]).map(artist),
+    tags:genres.filter(g=>g[2].test(labels)).map(g=>g[0])};
+}
+// Keep only display metadata, never file paths, credentials or audio. Share in-flight reads.
+async function build(s){
+  const rows=new Map();
+  const batch=1000;
+  const fetchPage=n=>read("track/list",{page:n,size:batch,sort:"createdAt,desc"},s);
+  const append=d=>{for(const x of d.list) if(x.guid && !x.isAdminDeleted) rows.set(x.guid,slim(x));};
+  const first=await fetchPage(1);
+  append(first);
+  const count=Math.ceil((first.total||0)/(first.list.length||batch));
+  for(let n=2;n<=count && n<=24;n+=2){
+    const pages=await Promise.all([fetchPage(n),...(n<count && n<24?[fetchPage(n+1)]:[])]);
+    pages.forEach(append);
+  }
+  const all=[...rows.values()];
+  const groups=new Map();
+  for(const row of all) for(const tag of row.tags){
+    if(!groups.has(tag)) groups.set(tag,[]);
+    groups.get(tag).push(row);
+  }
+  return {key:s.id,until:Date.now()+1800000,all,groups};
+}
+async function catalog(s){
+  if(!s) throw loginError();
+  if(snapshot?.key===s.id && snapshot.until>Date.now()) return snapshot;
+  if(loading?.key===s.id) return loading.promise;
+  const job={key:s.id,promise:build(s)};
+  loading=job;
+  try {
+    const data=await job.promise;
+    if(current(server())?.id!==s.id) throw loginError();
+    snapshot=data;
+    return data;
+  }finally{if(loading===job) loading=null;}
+}
+function day(){
+  const d=new Date(Date.now()-6*3600000);
+  return [d.getFullYear(),d.getMonth()+1,d.getDate()].join("-");
+}
+function shuffle(pool,key){
+  let seed=0;
+  for(const c of key) seed=(Math.imul(seed,31)+c.charCodeAt(0))>>>0;
+  const list=pool.slice();
+  for(let i=list.length-1;i>0;i--){
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    const j=Math.floor(seed/4294967296*(i+1));
+    [list[i],list[j]]=[list[j],list[i]];
+  }
+  return list;
+}
+function picks(pool,key,limit){
+  const seen=new Set(), head=[],tail=[];
+  for(const x of shuffle(pool,key)){
+    const artist=x.artists[0]?.guid || x.guid;
+    if(!seen.has(artist)){seen.add(artist);head.push(x);}else tail.push(x);
+    if(head.length>=limit) break;
+  }
+  return head.concat(tail).slice(0,limit);
+}
+function styles(data){return genres.filter(([key])=>data.groups.has(key));}
+function selections(data){
+  return styles(data).map(([key,label])=>{
+    const list=picks(data.groups.get(key),key+day(),30);
+    return {id:"mix-"+key,name:label+"精选",fixed:true,mine:false,trackCount:list.length,rows:list};
+  });
+}
+async function cards(data,s){
+  const used=new Set();
+  const lists=selections(data).map(({rows,...card})=>{
+    const choices=rows.map(x=>x.album?.coverId||x.coverId).filter(Boolean);
+    const coverId=choices.find(id=>!used.has(id))||choices[0];
+    used.add(coverId);
+    return {...card,coverId};
+  });
+  const art=await decorate(lists.map(x=>({...x,guid:x.id})),"albums",s);
+  return lists.map(({coverId,...card},i)=>({...card,imageUrl:art[i].imageUrl}));
+}
+async function mix(id){
+  const s=current(server());
+  const found=selections(await catalog(s)).find(x=>x.id===id);
+  if(!found) throw Error("这个分类已更新，请重新打开发现");
+  const {rows,...card}=found;
+  const tracks=await decorate(rows,"tracks",s);
+  return {...card,tracks,imageUrl:tracks[0]?.album?.imageUrl};
+}
 export async function browse({page:route=""}={}){
-  const [raw,n]=route.split("/");
-  const kind=Object.hasOwn(shelves,raw)?raw:"playlists";
+  const s=current(server()),data=await catalog(s);
+  const [raw,n]=(route||"all").split("/");
   const offset=Math.max(0,parseInt(n,10)||0);
-  const data=kind==="tracks" ? await page("track/list",kind,offset,{sort:"createdAt,desc"}) : await library({kind,offset});
-  const section={title:shelves[kind],style:kind==="tracks"?"songs":"grid",[kind]:data[kind],empty:"暂无内容"};
+  const choices=[["all","全部"],...styles(data),...Object.entries(shelves)];
+  const kind=choices.some(x=>x[0]===raw)?raw:"all";
+  const tabs=choices.map(([page,title])=>({title,page,selected:page===kind}));
+  const title=tabs.find(t=>t.selected).title;
+  const sections=[];
+  let more=false;
+  if(kind==="all"){
+    const playlists=await cards(data,s);
+    if(playlists.length) sections.push({style:"grid",playlists});
+  }
+  if(kind==="all" || data.groups.has(kind)){
+    const pool=data.groups.get(kind)||data.all;
+    const unique=new Map();
+    for(const x of pool) if(x.album?.guid && !unique.has(x.album.guid))
+      unique.set(x.album.guid,{...x.album,artists:x.artists,coverId:x.album.coverId||x.coverId});
+    const albums=shuffle([...unique.values()],day()+kind);
+    const isAlbum=albums.length>0;
+    const items=isAlbum?albums:pool;
+    const key=isAlbum?"albums":"tracks";
+    const result=await decorate(items.slice(offset,offset+size),key,s);
+    sections.push({title:kind==="all"?"专辑漫游":title+" · "+pool.length+" 首",style:isAlbum?"grid":"songs",[key]:result});
+    more=offset+size<items.length;
+  }else{
+    const key=kind==="hearts"?"tracks":kind;
+    const result=kind==="hearts"?await liked({offset}):kind==="tracks"?await page("track/list","tracks",offset,{sort:"createdAt,desc"}):await library({kind,offset});
+    sections.push({title,style:key==="tracks"?"songs":"grid",[key]:result[key],empty:"暂无内容"});
+    more=result.more;
+  }
   const links=[];
   if(offset) links.push({title:"上一页",page:kind+"/"+Math.max(0,offset-size)});
-  if(data.more) links.push({title:"下一页",page:kind+"/"+(offset+data[kind].length)});
-  return {title:shelves[kind],tabs:Object.entries(shelves).map(([key,title])=>({title,page:key,selected:kind===key})),
-    sections:links.length?[section,{links}]:[section]};
+  if(more) links.push({title:"下一页",page:kind+"/"+(offset+size)});
+  if(links.length)sections.push({links});
+  return {title,tabs,sections};
+}
+let radio={};
+export async function station({id,seed}={}){
+  if(id!=="fm") return {tracks:[],more:false};
+  const s=current(server()),{all}=await catalog(s);
+  if(radio.key!==s.id) radio={key:s.id,recent:[]};
+  const excluded=new Set([...radio.recent,seed]);
+  const pool=all.filter(x=>!excluded.has(x.guid));
+  const batch=picks(pool.length?pool:all,"fm"+Math.random(),8);
+  radio.recent=radio.recent.concat(batch.map(t=>t.guid)).slice(-Math.min(80,Math.ceil(all.length/2)));
+  return {tracks:await decorate(batch,"tracks",s),more:all.length>1};
 }
 export async function home(){
   const s=current(server());
-  if(!s) throw loginError();
-  const [latest,lists,favorites]=await Promise.all([
-    read("track/list",{page:1,size:12,sort:"createdAt,desc"},s),playlists(),
-    read("favorite-track/list",{page:1,size:12},s)]);
-  const songs=await decorate(latest.list,"tracks",s);
-  const hearts=await decorate(favorites.list,"tracks",s);
-  const modes=[{title:"最近入库",subtitle:"播放最新的 12 首",tracks:songs,imageUrl:songs[0]?.album?.imageUrl},
-    {title:"我喜欢的音乐",subtitle:(favorites.total??hearts.length)+" 首收藏",tracks:hearts,imageUrl:hearts[0]?.album?.imageUrl}].filter(m=>m.tracks.length);
-  return {title:"fn",subtitle:(latest.total??songs.length)+" 首歌曲 · "+lists.length+" 个歌单",
-    sections:[{style:"modes",modes},{title:"我的歌单",playlists:lists,style:"shelf",morePage:"playlists",empty:"在音乐库中创建第一个歌单"},
-    {title:"最近入库",style:"songs",tracks:songs,morePage:"tracks"}]};
+  const [data,lists]=await Promise.all([catalog(s),playlists()]);
+  const fav=data.all.filter(t=>t.isFavorite);
+  const affinity=new Set(fav.flatMap(t=>t.artists.map(a=>a.guid)));
+  const related=data.all.filter(t=>!t.isFavorite && t.artists.some(a=>affinity.has(a.guid)));
+  const familiar=picks(related,day(),6);
+  const selected=new Set(familiar.map(t=>t.guid));
+  const rest=picks(data.all.filter(t=>!selected.has(t.guid)),s.id+day(),24-familiar.length);
+  const daily=await decorate(shuffle(familiar.concat(rest),day()),"tracks",s);
+  const modes=daily.length?[{title:"每日推荐",subtitle:"每天 6:00 更新",tracks:daily,imageUrl:daily[0].album?.imageUrl},
+    {title:"私人 FM",subtitle:"从你的曲库随机播放",station:"fm"}]:[];
+  const recs=await cards(data,s);
+  const latest=await decorate(data.all.slice(0,12),"tracks",s);
+  return {title:"飞牛音乐",sections:[{style:"modes",modes},
+    {title:"推荐歌单",playlists:recs,style:"shelf",morePage:"all"},
+    {title:"我的歌单",playlists:lists,style:"shelf",morePage:"playlists"},
+    {title:"最近入库",tracks:latest,style:"songs",morePage:"tracks"}].filter(x=>x.modes?.length||x.playlists?.length||x.tracks?.length)};
 }
