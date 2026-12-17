@@ -1,0 +1,52 @@
+{
+  "id": "local.fnmusic",
+  "name": "fn",
+  "version": "0.2.1",
+  "description": "直连飞牛音乐，浏览专辑封面、同步歌词、收藏曲目和管理歌单。",
+  "author": "ptsfdtz",
+  "minAppVersion": "3.1.1",
+  "main": "index.js",
+  "playback": "stream",
+  "searchKinds": [
+    "tracks",
+    "albums",
+    "artists",
+    "playlists"
+  ],
+  "permissions": {
+    "network": [
+      "{setting:server}"
+    ]
+  },
+  "settings": [
+    {
+      "key": "server",
+      "label": "飞牛音乐直连地址",
+      "help": "例如 https://nas.example.com/music/ ，亦支持局域网私有 IPv4 地址（HTTP 未加密）。保存后退出播放器，运行插件项目目录下的 login.cmd 登录。"
+    }
+  ],
+  "navigation": [
+    {
+      "builtin": "home"
+    },
+    {
+      "builtin": "liked"
+    },
+    {
+      "page": "playlists",
+      "icon": "playlist",
+      "title": "我的歌单"
+    },
+    {
+      "page": "albums",
+      "icon": "album",
+      "title": "专辑"
+    },
+    {
+      "page": "artists",
+      "icon": "artist",
+      "title": "艺人"
+    }
+  ],
+  "icon": "icon.png"
+}

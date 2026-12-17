@@ -1,0 +1,8 @@
+storage.json
+settings.json
+plugin-data/
+files/
+.env*
+*.log
+*.zip
+node_modules/
